@@ -21,12 +21,30 @@ enum class WidgetLayout(val id: String, val label: String, val description: Stri
     LIST_AGENDA("list_agenda", "Checklist & Agenda", "Clean multi-row schedule or habit list"),
     COUNTDOWN_BEACON("countdown_beacon", "Countdown Beacon", "Bold days remaining hero with progress bar"),
     DUAL_COUNTER("dual_counter", "Tap Counter", "Interactive counter badge that increments on tap"),
-    SPARKLINE_METRIC("sparkline_metric", "Sparkline Stat", "Metric hero with stylized trend curve"),
-    MINIMAL_PILL("minimal_pill", "Minimal Pill", "Compact horizontal strip with crisp icon & readout");
+    SPARKLINE_METRIC("sparkline_metric", "Sparkline Stat", "Metric hero with real battery history curve"),
+    MINIMAL_PILL("minimal_pill", "Minimal Pill", "Compact horizontal strip with crisp icon & readout"),
+    NOW_PLAYING_CARD("now_playing_card", "Now Playing Card", "Active media artwork, track metadata & art colors"),
+    NOW_PLAYING_MINI("now_playing_mini", "Now Playing Mini", "Compact horizontal media track & live status bar"),
+    CALENDAR_AGENDA("calendar_agenda", "Calendar Agenda", "Upcoming real calendar events (READ_CALENDAR)"),
+    WEATHER_CURRENT("weather_current", "Weather Current", "Live city temperature, condition & stats"),
+    WEATHER_HOURLY("weather_hourly", "Weather Hourly", "Next hours temperature & condition strip"),
+    WEATHER_DAILY("weather_daily", "Weather 5-Day", "Five-day high/low forecast list");
 
     companion object {
         fun fromId(value: String?): WidgetLayout =
             entries.firstOrNull { it.id.equals(value, ignoreCase = true) } ?: HERO_CLOCK
+    }
+}
+
+enum class WidgetTapAction(val id: String, val label: String) {
+    OPEN_EDITOR("open_editor", "Open Editor"),
+    LAUNCH_APP("launch_app", "Launch App"),
+    OPEN_ALARM("open_alarm", "Open Alarm"),
+    OPEN_CALENDAR("open_calendar", "Open Calendar");
+
+    companion object {
+        fun fromId(value: String?): WidgetTapAction =
+            entries.firstOrNull { it.id.equals(value, ignoreCase = true) } ?: OPEN_EDITOR
     }
 }
 
@@ -67,7 +85,12 @@ enum class WidgetDataBinding(val id: String, val label: String, val shortTag: St
     NETWORK("network", "Network Link", "NET"),
     COUNTDOWN("countdown", "Countdown Days", "DAYS"),
     COUNTER("counter", "Tap Counter", "CNT"),
-    CUSTOM("custom", "Custom Text", "TXT");
+    CUSTOM("custom", "Custom Text", "TXT"),
+    MEDIA_NOW_PLAYING("media_now_playing", "Now Playing", "MUS"),
+    NEXT_EVENTS("next_events", "Next Events", "CAL"),
+    WEATHER_CURRENT("weather_current", "Weather Now", "WTH"),
+    WEATHER_HOURLY("weather_hourly", "Hourly Weather", "HR"),
+    WEATHER_DAILY("weather_daily", "5-Day Forecast", "5D");
 
     companion object {
         fun fromId(value: String?): WidgetDataBinding =
@@ -125,7 +148,15 @@ data class WidgetSpec(
     val enableMotionTilt: Boolean = true,
     val category: String = "Clocks",
     val use24Hour: Boolean = false,
-    val showSeconds: Boolean = false
+    val showSeconds: Boolean = false,
+    val artColors: Boolean = false,
+    val tapAction: WidgetTapAction = WidgetTapAction.OPEN_EDITOR,
+    val tapTargetPackage: String = "",
+    val weatherCity: String = "",
+    val weatherLat: Double = 0.0,
+    val weatherLon: Double = 0.0,
+    val weatherHasCity: Boolean = false,
+    val weatherUseFahrenheit: Boolean = false
 )
 
 data class ChatMessage(

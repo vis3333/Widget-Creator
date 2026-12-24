@@ -157,6 +157,28 @@ class WidgetRepository(private val context: Context) {
         prefs.edit().putBoolean(KEY_DARK_THEME, enabled).apply()
     }
 
+    fun getFavoriteTemplateIds(): Set<String> =
+        prefs.getStringSet(KEY_FAV_TEMPLATES, emptySet())?.toSet() ?: emptySet()
+
+    fun toggleFavoriteTemplate(templateId: String): Set<String> {
+        val next = getFavoriteTemplateIds().toMutableSet()
+        if (!next.add(templateId)) next.remove(templateId)
+        prefs.edit().putStringSet(KEY_FAV_TEMPLATES, next).apply()
+        return next
+    }
+
+    fun getRecentTemplateIds(): List<String> {
+        val raw = prefs.getString(KEY_RECENT_TEMPLATES, "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return raw.split(",").filter { it.isNotBlank() }
+    }
+
+    fun recordRecentTemplate(templateId: String): List<String> {
+        val next = (listOf(templateId) + getRecentTemplateIds().filterNot { it == templateId }).take(8)
+        prefs.edit().putString(KEY_RECENT_TEMPLATES, next.joinToString(",")).apply()
+        return next
+    }
+
     private fun WidgetEntity.toDomain(): SavedWidget = SavedWidget(
         id = id,
         name = name,
@@ -172,5 +194,7 @@ class WidgetRepository(private val context: Context) {
         private const val PREFS_NAME = "widgetforge_prefs"
         private const val KEY_SEEDED = "starter_seeded_v1"
         private const val KEY_DARK_THEME = "dark_theme_enabled"
+        private const val KEY_FAV_TEMPLATES = "fav_template_ids"
+        private const val KEY_RECENT_TEMPLATES = "recent_template_ids"
     }
 }

@@ -13,6 +13,7 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
+import com.example.media.ArtColorExtractor
 import com.example.model.WidgetAlignment
 import com.example.model.WidgetFont
 import com.example.model.WidgetLayout
@@ -22,6 +23,7 @@ import com.example.model.WidgetSpecCodec
 import com.example.model.WidgetSurface
 import com.example.telemetry.DeviceTelemetry
 import com.example.telemetry.DeviceTelemetryProvider
+import com.example.weather.WeatherCodeMapper
 import java.util.Calendar
 import kotlin.math.cos
 import kotlin.math.min
@@ -43,12 +45,16 @@ object WidgetBitmapRenderer {
         val canvas = Canvas(bmp)
         val scale = min(w / 420f, h / 220f).coerceIn(0.65f, 2.2f)
 
-        val bgStart = applyAlpha(WidgetSpecCodec.parseColorInt(spec.bgStartHex), spec.surfaceOpacity)
-        val bgEnd = applyAlpha(WidgetSpecCodec.parseColorInt(spec.bgEndHex), spec.surfaceOpacity)
-        val accent = WidgetSpecCodec.parseColorInt(spec.accentHex, 0xFF22D3EE.toInt())
-        val textPrimary = WidgetSpecCodec.parseColorInt(spec.textPrimaryHex, 0xFFF8FAFC.toInt())
-        val textMuted = WidgetSpecCodec.parseColorInt(spec.textMutedHex, 0xFF94A3B8.toInt())
-        val borderColor = applyAlpha(WidgetSpecCodec.parseColorInt(spec.borderHex, 0xFF334155.toInt()), 0.55f)
+        val artPalette = if (spec.artColors && telemetry.media.albumArt != null) {
+            ArtColorExtractor.derive(telemetry.media.albumArt)
+        } else null
+
+        val bgStart = applyAlpha(artPalette?.bgStart ?: WidgetSpecCodec.parseColorInt(spec.bgStartHex), spec.surfaceOpacity)
+        val bgEnd = applyAlpha(artPalette?.bgEnd ?: WidgetSpecCodec.parseColorInt(spec.bgEndHex), spec.surfaceOpacity)
+        val accent = artPalette?.accent ?: WidgetSpecCodec.parseColorInt(spec.accentHex, 0xFF22D3EE.toInt())
+        val textPrimary = artPalette?.textPrimary ?: WidgetSpecCodec.parseColorInt(spec.textPrimaryHex, 0xFFF8FAFC.toInt())
+        val textMuted = artPalette?.textMuted ?: WidgetSpecCodec.parseColorInt(spec.textMutedHex, 0xFF94A3B8.toInt())
+        val borderColor = applyAlpha(artPalette?.border ?: WidgetSpecCodec.parseColorInt(spec.borderHex, 0xFF334155.toInt()), 0.55f)
 
         val radius = spec.cornerRadiusDp * scale * 1.45f
         val rect = RectF(2f, 2f, w - 2f, h - 2f)
@@ -57,7 +63,6 @@ object WidgetBitmapRenderer {
         canvas.save()
         canvas.clipPath(clipPath)
 
-        // Surface fill
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         when (spec.surface) {
             WidgetSurface.SOLID -> bgPaint.color = bgStart
@@ -67,7 +72,6 @@ object WidgetBitmapRenderer {
         }
         canvas.drawRect(rect, bgPaint)
 
-        // Aurora mesh blobs or subtle glow
         if (spec.surface == WidgetSurface.AURORA || spec.showGlow) {
             val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = RadialGradient(
@@ -162,9 +166,7 @@ object WidgetBitmapRenderer {
                 stats.forEachIndexed { idx, stat ->
                     val left = contentRect.left + idx * (tileW + gap)
                     val tileRect = RectF(left, topY, left + tileW, contentRect.bottom)
-                    val tilePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = applyAlpha(textPrimary, 0.08f)
-                    }
+                    val tilePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = applyAlpha(textPrimary, 0.08f) }
                     canvas.drawRoundRect(tileRect, 16f * scale, 16f * scale, tilePaint)
                     val tagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = accent
@@ -309,12 +311,19 @@ object WidgetBitmapRenderer {
                     this.typeface = monoTypeface
                     textSize = 15f * scale
                 }
-                canvas.drawText(primary.label, contentRect.left, contentRect.top + 112f * scale, subPaint)
-                drawSparkline(
-                    canvas,
-                    RectF(contentRect.left, contentRect.bottom - 52f * scale, contentRect.right, contentRect.bottom - 4f * scale),
-                    accent
-                )
+                val history = telemetry.batteryHistory
+                val caption = if (history.size >= 2) "Battery history · ${history.size} pts" else "Collecting battery history…"
+                canvas.drawText(caption, contentRect.left, contentRect.top + 112f * scale, subPaint)
+                if (history.size >= 2) {
+                    drawRealSparkline(
+                        canvas,
+                        RectF(contentRect.left, contentRect.bottom - 52f * scale, contentRect.right, contentRect.bottom - 4f * scale),
+                        history,
+                        accent
+                    )
+                } else {
+                    drawProgressBar(canvas, contentRect.left, contentRect.bottom - 14f * scale, contentRect.width(), 6f * scale, telemetry.batteryPercent / 100f, accent, textMuted)
+                }
             }
 
             WidgetLayout.MINIMAL_PILL -> {
@@ -334,11 +343,258 @@ object WidgetBitmapRenderer {
                 canvas.drawCircle(contentRect.right - 96f * scale, contentRect.centerY(), 5f * scale, dotPaint)
                 canvas.drawText(secondary.value, contentRect.right, contentRect.centerY() + 8f * scale, rightPaint)
             }
+
+            WidgetLayout.NOW_PLAYING_CARD, WidgetLayout.NOW_PLAYING_MINI -> {
+                drawTopHeader(canvas, contentRect, spec, accent, textMuted, monoTypeface, scale)
+                val media = telemetry.media
+                val titleText = when {
+                    !media.hasAccess -> "Media access off"
+                    !media.isActive -> "No media playing"
+                    else -> media.title
+                }
+                val artistText = when {
+                    !media.hasAccess -> "Grant access in Visual editor"
+                    !media.isActive -> "Start music to show track & art"
+                    else -> media.artist.ifBlank { if (media.isPlaying) "Playing" else "Paused" }
+                }
+                val isMini = spec.layout == WidgetLayout.NOW_PLAYING_MINI
+                val artSide = if (isMini) min(contentRect.height() * 0.56f, 72f * scale) else min(contentRect.height() * 0.52f, 112f * scale)
+                val artRect = RectF(contentRect.left, contentRect.centerY() - artSide / 2f + 10f * scale, contentRect.left + artSide, contentRect.centerY() + artSide / 2f + 10f * scale)
+
+                val artBitmap = media.albumArt
+                if (artBitmap != null) {
+                    val artClip = Path().apply { addRoundRect(artRect, 14f * scale, 14f * scale, Path.Direction.CW) }
+                    canvas.save()
+                    canvas.clipPath(artClip)
+                    canvas.drawBitmap(artBitmap, null, artRect, Paint(Paint.ANTI_ALIAS_FLAG))
+                    canvas.restore()
+                } else {
+                    val phPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = applyAlpha(accent, 0.22f) }
+                    canvas.drawRoundRect(artRect, 14f * scale, 14f * scale, phPaint)
+                }
+
+                val textLeft = artRect.right + 16f * scale
+                val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = textPrimary
+                    this.typeface = Typeface.create(typeface, Typeface.BOLD)
+                    textSize = (if (isMini) 24f else 28f) * scale
+                }
+                val artistPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = textMuted
+                    this.typeface = typeface
+                    textSize = 16f * scale
+                }
+                drawWrappedText(canvas, titleText, textLeft, artRect.centerY() - 2f * scale, (contentRect.right - textLeft).coerceAtLeast(40f), 28f * scale, 1, titlePaint)
+                drawWrappedText(canvas, artistText, textLeft, artRect.centerY() + 26f * scale, (contentRect.right - textLeft).coerceAtLeast(40f), 22f * scale, 1, artistPaint)
+            }
+
+            WidgetLayout.CALENDAR_AGENDA -> {
+                drawTopHeader(canvas, contentRect, spec, accent, textMuted, monoTypeface, scale)
+                val cal = telemetry.calendar
+                var y = contentRect.top + 56f * scale
+                val lines = when {
+                    !cal.hasPermission -> listOf("Calendar permission needed", "Open widget in app to grant READ_CALENDAR")
+                    cal.events.isEmpty() -> listOf("No upcoming events", "Next 7 days are clear")
+                    else -> cal.events.take(5)
+                }
+                val itemPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = textPrimary
+                    this.typeface = typeface
+                    textSize = 18f * scale
+                }
+                val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
+                val step = ((contentRect.bottom - y) / lines.size.coerceAtLeast(1)).coerceAtLeast(28f * scale)
+                lines.forEach { line ->
+                    canvas.drawCircle(contentRect.left + 6f * scale, y - 6f * scale, 4.5f * scale, dotPaint)
+                    drawWrappedText(canvas, line, contentRect.left + 20f * scale, y, (contentRect.right - contentRect.left - 24f * scale).coerceAtLeast(40f), 22f * scale, 1, itemPaint)
+                    y += step
+                }
+            }
+
+            WidgetLayout.WEATHER_CURRENT -> {
+                drawTopHeader(canvas, contentRect, spec, accent, textMuted, monoTypeface, scale)
+                val weather = DeviceTelemetryProvider.resolveWeather(spec, telemetry)
+                if (weather == null) {
+                    val emptyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = textPrimary
+                        this.typeface = Typeface.create(typeface, Typeface.BOLD)
+                        textSize = 40f * scale
+                        this.textAlign = textAlign
+                    }
+                    val x = alignX(contentRect, spec.alignment)
+                    canvas.drawText("No data", x, contentRect.centerY() + 10f * scale, emptyPaint)
+                    val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = textMuted
+                        this.typeface = monoTypeface
+                        textSize = 14f * scale
+                        this.textAlign = textAlign
+                    }
+                    val hint = if (spec.weatherHasCity) "Waiting for ${spec.weatherCity}" else "Pick a city in Visual editor"
+                    canvas.drawText(hint, x, contentRect.bottom - 14f * scale, hintPaint)
+                } else {
+                    val tempStr = WeatherCodeMapper.formatTemp(weather.temperatureC, spec.weatherUseFahrenheit)
+                    val symbol = WeatherCodeMapper.shortSymbol(weather.weatherCode, weather.isDay)
+                    val tempPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = textPrimary
+                        this.typeface = Typeface.create(typeface, Typeface.BOLD)
+                        textSize = (if (sizeOverride == WidgetSize.SMALL) 50f else if (sizeOverride == WidgetSize.PILL) 34f else 62f) * scale
+                    }
+                    val heroY = if (sizeOverride == WidgetSize.PILL) contentRect.centerY() + 18f * scale else contentRect.centerY() + 14f * scale
+                    canvas.drawText("$symbol $tempStr", contentRect.left, heroY, tempPaint)
+
+                    val metaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = textMuted
+                        this.typeface = typeface
+                        textSize = 17f * scale
+                    }
+                    val cityLabel = weather.cityName.ifBlank { spec.weatherCity }
+                    if (sizeOverride == WidgetSize.PILL) {
+                        metaPaint.textAlign = Paint.Align.RIGHT
+                        canvas.drawText("$cityLabel · ${weather.updatedText}", contentRect.right, contentRect.centerY() + 12f * scale, metaPaint)
+                    } else {
+                        canvas.drawText("${weather.conditionLabel} · $cityLabel", contentRect.left, contentRect.bottom - 34f * scale, metaPaint)
+                        val footPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = accent
+                            this.typeface = monoTypeface
+                            textSize = 13f * scale
+                        }
+                        val windStr = WeatherCodeMapper.formatWind(weather.windKmh, spec.weatherUseFahrenheit)
+                        canvas.drawText("${weather.humidityPercent}% HUM · $windStr · ${weather.updatedText}", contentRect.left, contentRect.bottom - 10f * scale, footPaint)
+                    }
+                }
+            }
+
+            WidgetLayout.WEATHER_HOURLY -> {
+                drawTopHeader(canvas, contentRect, spec, accent, textMuted, monoTypeface, scale)
+                val weather = DeviceTelemetryProvider.resolveWeather(spec, telemetry)
+                if (weather == null || weather.hourly.isEmpty()) {
+                    val emptyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = textPrimary
+                        this.typeface = Typeface.create(typeface, Typeface.BOLD)
+                        textSize = 36f * scale
+                        this.textAlign = Paint.Align.CENTER
+                    }
+                    canvas.drawText("No data", contentRect.centerX(), contentRect.centerY() + 8f * scale, emptyPaint)
+                    val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = textMuted
+                        this.typeface = monoTypeface
+                        textSize = 13f * scale
+                        this.textAlign = Paint.Align.CENTER
+                    }
+                    canvas.drawText(if (spec.weatherHasCity) "Waiting for ${spec.weatherCity}" else "Pick a city in Visual editor", contentRect.centerX(), contentRect.bottom - 12f * scale, hintPaint)
+                } else {
+                    val cols = weather.hourly.take(6)
+                    val colW = contentRect.width() / cols.size.coerceAtLeast(1)
+                    val topY = contentRect.top + 48f * scale
+                    val footY = contentRect.bottom - 8f * scale
+                    cols.forEachIndexed { idx, pt ->
+                        val cx = contentRect.left + idx * colW + colW / 2f
+                        val hrPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = if (idx == 0) accent else textMuted
+                            this.typeface = monoTypeface
+                            textSize = 14f * scale
+                            this.textAlign = Paint.Align.CENTER
+                        }
+                        canvas.drawText(pt.hourLabel, cx, topY + 12f * scale, hrPaint)
+                        val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = accent
+                            textSize = 24f * scale
+                            this.textAlign = Paint.Align.CENTER
+                        }
+                        canvas.drawText(WeatherCodeMapper.shortSymbol(pt.weatherCode), cx, contentRect.centerY() + 14f * scale, iconPaint)
+                        val tPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = textPrimary
+                            this.typeface = Typeface.create(typeface, Typeface.BOLD)
+                            textSize = 22f * scale
+                            this.textAlign = Paint.Align.CENTER
+                        }
+                        canvas.drawText(WeatherCodeMapper.formatTempShort(pt.tempC, spec.weatherUseFahrenheit), cx, footY - 26f * scale, tPaint)
+                    }
+                    val footPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = textMuted
+                        this.typeface = monoTypeface
+                        textSize = 12f * scale
+                    }
+                    canvas.drawText("${weather.cityName} · ${weather.updatedText}", contentRect.left, footY, footPaint)
+                }
+            }
+
+            WidgetLayout.WEATHER_DAILY -> {
+                drawTopHeader(canvas, contentRect, spec, accent, textMuted, monoTypeface, scale)
+                val weather = DeviceTelemetryProvider.resolveWeather(spec, telemetry)
+                if (weather == null || weather.daily.isEmpty()) {
+                    val emptyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = textPrimary
+                        this.typeface = Typeface.create(typeface, Typeface.BOLD)
+                        textSize = 36f * scale
+                        this.textAlign = Paint.Align.CENTER
+                    }
+                    canvas.drawText("No data", contentRect.centerX(), contentRect.centerY() + 8f * scale, emptyPaint)
+                    val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = textMuted
+                        this.typeface = monoTypeface
+                        textSize = 13f * scale
+                        this.textAlign = Paint.Align.CENTER
+                    }
+                    canvas.drawText(if (spec.weatherHasCity) "Waiting for ${spec.weatherCity}" else "Pick a city in Visual editor", contentRect.centerX(), contentRect.bottom - 12f * scale, hintPaint)
+                } else {
+                    val rows = weather.daily.take(5)
+                    val startY = contentRect.top + 48f * scale
+                    val footY = contentRect.bottom - 6f * scale
+                    val step = ((footY - 22f * scale - startY) / rows.size.coerceAtLeast(1)).coerceAtLeast(24f * scale)
+                    val globalMin = rows.minOf { it.minTempC }
+                    val globalMax = rows.maxOf { it.maxTempC }
+                    val span = (globalMax - globalMin).coerceAtLeast(1.0)
+                    rows.forEachIndexed { idx, day ->
+                        val y = startY + idx * step + 14f * scale
+                        val dayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = if (idx == 0) accent else textPrimary
+                            this.typeface = typeface
+                            textSize = 17f * scale
+                        }
+                        canvas.drawText("${day.dayLabel}  ${WeatherCodeMapper.shortSymbol(day.weatherCode)}", contentRect.left, y, dayPaint)
+
+                        val loStr = WeatherCodeMapper.formatTempShort(day.minTempC, spec.weatherUseFahrenheit)
+                        val hiStr = WeatherCodeMapper.formatTempShort(day.maxTempC, spec.weatherUseFahrenheit)
+                        val hiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = textPrimary
+                            this.typeface = monoTypeface
+                            textSize = 15f * scale
+                            this.textAlign = Paint.Align.RIGHT
+                        }
+                        canvas.drawText(hiStr, contentRect.right, y, hiPaint)
+
+                        val barRight = contentRect.right - 46f * scale
+                        val barLeft = contentRect.left + contentRect.width() * 0.44f
+                        val barW = (barRight - barLeft).coerceAtLeast(36f * scale)
+                        val loPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = textMuted
+                            this.typeface = monoTypeface
+                            textSize = 14f * scale
+                            this.textAlign = Paint.Align.RIGHT
+                        }
+                        canvas.drawText(loStr, barLeft - 8f * scale, y, loPaint)
+                        val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = applyAlpha(textMuted, 0.25f) }
+                        val barTop = y - 8f * scale
+                        val barH = 6f * scale
+                        canvas.drawRoundRect(RectF(barLeft, barTop, barRight, barTop + barH), barH / 2f, barH / 2f, trackPaint)
+                        val startFrac = ((day.minTempC - globalMin) / span).toFloat().coerceIn(0f, 0.9f)
+                        val endFrac = ((day.maxTempC - globalMin) / span).toFloat().coerceIn(startFrac + 0.1f, 1f)
+                        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
+                        canvas.drawRoundRect(RectF(barLeft + barW * startFrac, barTop, barLeft + barW * endFrac, barTop + barH), barH / 2f, barH / 2f, fillPaint)
+                    }
+                    val footPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = textMuted
+                        this.typeface = monoTypeface
+                        textSize = 12f * scale
+                    }
+                    canvas.drawText("${weather.cityName} · ${weather.updatedText}", contentRect.left, footY, footPaint)
+                }
+            }
         }
 
         canvas.restore()
 
-        // Crisp border stroke
         if (spec.borderWidthDp > 0.1f) {
             val strokePx = spec.borderWidthDp * scale * 1.4f
             val borderRect = RectF(strokePx / 2f + 2f, strokePx / 2f + 2f, w - strokePx / 2f - 2f, h - strokePx / 2f - 2f)
@@ -414,9 +670,7 @@ object WidgetBitmapRenderer {
         textMuted: Int,
         scale: Float
     ) {
-        val dialPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = applyAlpha(textPrimary, 0.08f)
-        }
+        val dialPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = applyAlpha(textPrimary, 0.08f) }
         canvas.drawCircle(cx, cy, radius, dialPaint)
         val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = applyAlpha(textMuted, 0.45f)
@@ -462,14 +716,17 @@ object WidgetBitmapRenderer {
         canvas.drawLine(cx, cy, cx + (cos(rad) * len).toFloat(), cy + (sin(rad) * len).toFloat(), p)
     }
 
-    private fun drawSparkline(canvas: Canvas, rect: RectF, accent: Int) {
-        val samples = listOf(0.28f, 0.42f, 0.36f, 0.61f, 0.54f, 0.78f, 0.68f, 0.86f, 0.72f, 0.92f)
-        val stepX = rect.width() / (samples.size - 1)
+    private fun drawRealSparkline(canvas: Canvas, rect: RectF, samples: List<Int>, accent: Int) {
+        val minVal = (samples.minOrNull() ?: 0).toFloat()
+        val maxVal = (samples.maxOrNull() ?: 100).toFloat()
+        val span = (maxVal - minVal).coerceAtLeast(10f)
+        val stepX = rect.width() / (samples.size - 1).coerceAtLeast(1)
         val path = Path()
         val fill = Path()
-        samples.forEachIndexed { idx, v ->
+        samples.forEachIndexed { idx, pct ->
             val x = rect.left + idx * stepX
-            val y = rect.bottom - (v * rect.height())
+            val norm = ((pct - minVal) / span).coerceIn(0f, 1f)
+            val y = rect.bottom - (norm * rect.height())
             if (idx == 0) {
                 path.moveTo(x, y)
                 fill.moveTo(x, rect.bottom)
@@ -514,7 +771,7 @@ object WidgetBitmapRenderer {
             if (paint.measureText(test) <= maxWidth) {
                 line = test
             } else {
-                canvas.drawText(line, x, y, paint)
+                canvas.drawText(line.ifEmpty { word.take(24) }, x, y, paint)
                 linesDrawn++
                 if (linesDrawn >= maxLines) return
                 y += lineHeight

@@ -118,6 +118,8 @@ private fun WidgetForgeApp(viewModel: MainViewModel) {
     val createAiState by viewModel.createAiState.collectAsStateWithLifecycle()
     val editorState by viewModel.editor.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val favoriteTemplateIds by viewModel.favoriteTemplateIds.collectAsStateWithLifecycle()
+    val recentTemplateIds by viewModel.recentTemplateIds.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -144,7 +146,10 @@ private fun WidgetForgeApp(viewModel: MainViewModel) {
                 onPin = viewModel::saveAndPinCurrent,
                 onExportPng = { viewModel.exportPng(editorState.spec) },
                 onExportJson = { viewModel.exportJson(editorState.spec) },
-                onIncrementCounter = viewModel::incrementEditorCounter
+                onIncrementCounter = viewModel::incrementEditorCounter,
+                onPermissionGranted = viewModel::refreshTelemetryNow,
+                onSelectWeatherCity = viewModel::selectWeatherCity,
+                onRefreshWeather = viewModel::refreshWeatherForCurrentSpec
             )
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -245,7 +250,7 @@ private fun WidgetForgeApp(viewModel: MainViewModel) {
                 ) {
                     Crossfade(
                         targetState = selectedTab,
-                        modifier = Modifier.widthIn(max = 680.dp),
+                        modifier = Modifier.widthIn(max = 1040.dp),
                         label = "tabCrossfade"
                     ) { tab ->
                         when (tab) {
@@ -264,6 +269,7 @@ private fun WidgetForgeApp(viewModel: MainViewModel) {
                                 onDeleteWidget = { viewModel.deleteWidget(it.id) },
                                 onExportPng = { viewModel.exportPng(it.spec) },
                                 onExportJson = { viewModel.exportJson(it.spec) },
+                                onImportJson = viewModel::importJsonWidget,
                                 onIncrementCounter = viewModel::incrementCounter
                             )
                             StudioTab.CREATE -> CreateAiScreen(
@@ -273,7 +279,12 @@ private fun WidgetForgeApp(viewModel: MainViewModel) {
                             )
                             StudioTab.EXPLORE -> ExploreScreen(
                                 telemetry = telemetry,
-                                onUseTemplate = { tpl, mode -> viewModel.openTemplate(tpl, mode) }
+                                favoriteIds = favoriteTemplateIds,
+                                recentIds = recentTemplateIds,
+                                onToggleFavorite = viewModel::toggleFavoriteTemplate,
+                                onUseTemplate = { tpl, mode -> viewModel.openTemplate(tpl, mode) },
+                                onImportJson = viewModel::importJsonWidget,
+                                onPermissionGranted = viewModel::refreshTelemetryNow
                             )
                             StudioTab.LAB -> LabSimulatorScreen(
                                 widgets = widgets,

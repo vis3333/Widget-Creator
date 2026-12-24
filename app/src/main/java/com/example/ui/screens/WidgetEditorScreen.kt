@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.Intent
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,12 +48,23 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
@@ -58,12 +74,14 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +89,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -82,6 +101,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.media.NowPlayingHub
 import com.example.model.WidgetAlignment
 import com.example.model.WidgetDataBinding
 import com.example.model.WidgetFont
@@ -89,7 +109,13 @@ import com.example.model.WidgetLayout
 import com.example.model.WidgetSize
 import com.example.model.WidgetSpec
 import com.example.model.WidgetSurface
+import com.example.model.WidgetTapAction
+import com.example.telemetry.CalendarEventProvider
 import com.example.telemetry.DeviceTelemetry
+import com.example.telemetry.DeviceTelemetryProvider
+import com.example.weather.CitySearchResult
+import com.example.weather.OpenMeteoClient
+import kotlinx.coroutines.launch
 import com.example.ui.AiGenerationState
 import com.example.ui.EditorMode
 import com.example.ui.EditorState
@@ -128,7 +154,10 @@ fun WidgetEditorScreen(
     onPin: () -> Unit,
     onExportPng: () -> Unit,
     onExportJson: () -> Unit,
-    onIncrementCounter: () -> Unit
+    onIncrementCounter: () -> Unit,
+    onPermissionGranted: () -> Unit = {},
+    onSelectWeatherCity: (CitySearchResult) -> Unit = {},
+    onRefreshWeather: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -243,8 +272,12 @@ fun WidgetEditorScreen(
                     EditorMode.VISUAL -> VisualBlocksPane(
                         name = state.name,
                         spec = state.spec,
+                        telemetry = telemetry,
                         onNameChange = onNameChange,
-                        onSpecChange = onSpecChange
+                        onSpecChange = onSpecChange,
+                        onPermissionGranted = onPermissionGranted,
+                        onSelectWeatherCity = onSelectWeatherCity,
+                        onRefreshWeather = onRefreshWeather
                     )
                     EditorMode.CODE -> CodeIdePane(
                         codeText = state.codeText,
@@ -409,9 +442,65 @@ private fun DescribeRefinePane(
 private fun VisualBlocksPane(
     name: String,
     spec: WidgetSpec,
+    telemetry: DeviceTelemetry,
     onNameChange: (String) -> Unit,
-    onSpecChange: (WidgetSpec) -> Unit
+    onSpecChange: (WidgetSpec) -> Unit,
+    onPermissionGranted: () -> Unit,
+    onSelectWeatherCity: (CitySearchResult) -> Unit,
+    onRefreshWeather: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var showMediaDisclosure by remember { mutableStateOf(false) }
+    var showCalendarRationale by remember { mutableStateOf(false) }
+    var showAppPicker by remember { mutableStateOf(false) }
+    var cityQuery by remember(spec.weatherCity) { mutableStateOf(spec.weatherCity) }
+    var cityResults by remember { mutableStateOf<List<CitySearchResult>>(emptyList()) }
+    var citySearching by remember { mutableStateOf(false) }
+    var cityError by remember { mutableStateOf<String?>(null) }
+
+    val hasMediaAccess = remember(spec.layout, spec.primaryBinding) {
+        NowPlayingHub.hasNotificationAccess(context)
+    }
+    var hasCalendarAccess by remember(spec.layout, spec.primaryBinding) {
+        mutableStateOf(CalendarEventProvider.hasPermission(context))
+    }
+
+    val calendarLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCalendarAccess = granted
+        if (granted) onPermissionGranted()
+    }
+
+    val isNowPlaying = spec.layout == WidgetLayout.NOW_PLAYING_CARD ||
+        spec.layout == WidgetLayout.NOW_PLAYING_MINI ||
+        spec.primaryBinding == WidgetDataBinding.MEDIA_NOW_PLAYING
+    val isCalendar = spec.layout == WidgetLayout.CALENDAR_AGENDA ||
+        spec.primaryBinding == WidgetDataBinding.NEXT_EVENTS
+    val isWeather = spec.layout == WidgetLayout.WEATHER_CURRENT ||
+        spec.layout == WidgetLayout.WEATHER_HOURLY ||
+        spec.layout == WidgetLayout.WEATHER_DAILY ||
+        spec.primaryBinding == WidgetDataBinding.WEATHER_CURRENT ||
+        spec.primaryBinding == WidgetDataBinding.WEATHER_HOURLY ||
+        spec.primaryBinding == WidgetDataBinding.WEATHER_DAILY
+
+    val launchableApps = remember(spec.tapAction) {
+        if (spec.tapAction != WidgetTapAction.LAUNCH_APP) emptyList()
+        else {
+            val pm = context.packageManager
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            pm.queryIntentActivities(intent, 0)
+                .mapNotNull { info ->
+                    val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                    val label = info.loadLabel(pm)?.toString().orEmpty().ifBlank { pkg }
+                    pkg to label
+                }
+                .distinctBy { it.first }
+                .sortedBy { it.second.lowercase() }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -544,6 +633,245 @@ private fun VisualBlocksPane(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
+            if (isWeather) {
+                val cached = DeviceTelemetryProvider.resolveWeather(spec, telemetry)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = cityQuery,
+                        onValueChange = { cityQuery = it; cityError = null },
+                        label = { Text("Search City (no GPS)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("weather_city_input")
+                    )
+                    OutlinedButton(
+                        enabled = !citySearching && cityQuery.trim().length >= 2,
+                        onClick = {
+                            citySearching = true
+                            cityError = null
+                            scope.launch {
+                                val res = OpenMeteoClient.searchCities(cityQuery)
+                                citySearching = false
+                                res.onSuccess { list ->
+                                    cityResults = list
+                                    if (list.isEmpty()) cityError = "No matching cities found."
+                                }.onFailure { err ->
+                                    cityError = err.localizedMessage ?: "City search failed."
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("weather_city_search_button")
+                    ) {
+                        if (citySearching) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Filled.Search, contentDescription = "Search cities", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                if (cityError != null) {
+                    Text(cityError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                if (cityResults.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        cityResults.forEach { result ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        cityQuery = result.name
+                                        cityResults = emptyList()
+                                        onSelectWeatherCity(result)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Text(result.displayLabel, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            Icons.Filled.Cloud,
+                            contentDescription = null,
+                            tint = if (cached != null) StudioEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        val statusText = when {
+                            cached != null -> "${cached.cityName} · ${cached.updatedText}"
+                            spec.weatherHasCity -> "${spec.weatherCity} · No cached data yet"
+                            else -> "Pick a city to enable forecast"
+                        }
+                        Text(statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (spec.weatherHasCity) {
+                        OutlinedButton(onClick = onRefreshWeather) {
+                            Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Sync")
+                        }
+                    }
+                }
+                ToggleRow("Use Fahrenheit (°F)", spec.weatherUseFahrenheit) {
+                    onSpecChange(spec.copy(weatherUseFahrenheit = it))
+                }
+                Text(
+                    text = OpenMeteoClient.ATTRIBUTION_TEXT,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (isNowPlaying) {
+                ToggleRow("Album-Art Colors (4.5:1+ contrast)", spec.artColors) {
+                    onSpecChange(spec.copy(artColors = it))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            Icons.Filled.MusicNote,
+                            contentDescription = null,
+                            tint = if (hasMediaAccess) StudioEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (hasMediaAccess) "Media session access enabled" else "Media session access needed for live track",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showMediaDisclosure = true },
+                        modifier = Modifier.testTag("editor_media_access_button")
+                    ) {
+                        Text(if (hasMediaAccess) "Settings" else "Enable")
+                    }
+                }
+            }
+            if (isCalendar) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            Icons.Filled.CalendarMonth,
+                            contentDescription = null,
+                            tint = if (hasCalendarAccess) StudioEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (hasCalendarAccess) "Calendar access granted" else "Calendar permission needed for events",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (!hasCalendarAccess) {
+                        OutlinedButton(
+                            onClick = { showCalendarRationale = true },
+                            modifier = Modifier.testTag("editor_calendar_access_button")
+                        ) {
+                            Text("Allow")
+                        }
+                    }
+                }
+            }
+        }
+
+        SectionBlock("Tap Action") {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                WidgetTapAction.entries.forEach { action ->
+                    FilterChip(
+                        selected = spec.tapAction == action,
+                        onClick = { onSpecChange(spec.copy(tapAction = action)) },
+                        label = { Text(action.label) },
+                        modifier = Modifier.testTag("tap_action_${action.id}")
+                    )
+                }
+            }
+            if (spec.tapAction == WidgetTapAction.LAUNCH_APP) {
+                val selectedLabel = launchableApps.firstOrNull { it.first == spec.tapTargetPackage }?.second
+                    ?: spec.tapTargetPackage.ifBlank { "Choose installed app" }
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { showAppPicker = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("tap_action_app_picker")
+                    ) {
+                        Icon(Icons.Filled.OpenInNew, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(selectedLabel)
+                    }
+                    DropdownMenu(
+                        expanded = showAppPicker,
+                        onDismissRequest = { showAppPicker = false }
+                    ) {
+                        if (launchableApps.isEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("No launcher apps found") },
+                                onClick = { showAppPicker = false }
+                            )
+                        } else {
+                            launchableApps.forEach { (pkg, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = {
+                                        onSpecChange(spec.copy(tapTargetPackage = pkg))
+                                        showAppPicker = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (spec.layout == WidgetLayout.DUAL_COUNTER) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.TouchApp,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Tap Counter widgets always increment on tap.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
 
         SectionBlock("Surface, Colors & Fonts") {
@@ -647,6 +975,46 @@ private fun VisualBlocksPane(
             ToggleRow("Show Live Seconds", spec.showSeconds) { onSpecChange(spec.copy(showSeconds = it)) }
             ToggleRow("Motion Tilt Parallax", spec.enableMotionTilt) { onSpecChange(spec.copy(enableMotionTilt = it)) }
         }
+    }
+
+    if (showMediaDisclosure) {
+        AlertDialog(
+            onDismissRequest = { showMediaDisclosure = false },
+            title = { Text("Media Session Access") },
+            text = {
+                Text("WidgetForge uses Notification Access solely to read active media playback metadata (track title, artist, and album art) from MediaSessionManager. It never reads, stores, or uploads your notification content.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showMediaDisclosure = false
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                    }
+                }) { Text("Open Settings") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMediaDisclosure = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showCalendarRationale) {
+        AlertDialog(
+            onDismissRequest = { showCalendarRationale = false },
+            title = { Text("Calendar Access") },
+            text = {
+                Text("Calendar Agenda widgets display your next upcoming event titles and times directly from your device calendar. Data stays local on your device and is never uploaded.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showCalendarRationale = false
+                    calendarLauncher.launch(Manifest.permission.READ_CALENDAR)
+                }) { Text("Allow Calendar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCalendarRationale = false }) { Text("Not now") }
+            }
+        )
     }
 }
 

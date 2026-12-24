@@ -49,6 +49,14 @@ object WidgetSpecCodec {
             put("category", spec.category)
             put("use24Hour", spec.use24Hour)
             put("showSeconds", spec.showSeconds)
+            put("artColors", spec.artColors)
+            put("tapAction", spec.tapAction.id)
+            put("tapTargetPackage", spec.tapTargetPackage)
+            put("weatherCity", spec.weatherCity)
+            put("weatherLat", spec.weatherLat)
+            put("weatherLon", spec.weatherLon)
+            put("weatherHasCity", spec.weatherHasCity)
+            put("weatherUseFahrenheit", spec.weatherUseFahrenheit)
         }
         return if (pretty) obj.toString(2) else obj.toString()
     }
@@ -103,7 +111,15 @@ object WidgetSpecCodec {
                 enableMotionTilt = obj.optBoolean("enableMotionTilt", fallback.enableMotionTilt),
                 category = obj.optString("category", fallback.category).ifBlank { "Custom" }.take(20),
                 use24Hour = obj.optBoolean("use24Hour", fallback.use24Hour),
-                showSeconds = obj.optBoolean("showSeconds", fallback.showSeconds)
+                showSeconds = obj.optBoolean("showSeconds", fallback.showSeconds),
+                artColors = obj.optBoolean("artColors", fallback.artColors),
+                tapAction = WidgetTapAction.fromId(obj.optString("tapAction", fallback.tapAction.id)),
+                tapTargetPackage = obj.optString("tapTargetPackage", fallback.tapTargetPackage).take(120),
+                weatherCity = obj.optString("weatherCity", fallback.weatherCity).take(60),
+                weatherLat = obj.optDouble("weatherLat", fallback.weatherLat).coerceIn(-90.0, 90.0),
+                weatherLon = obj.optDouble("weatherLon", fallback.weatherLon).coerceIn(-180.0, 180.0),
+                weatherHasCity = obj.optBoolean("weatherHasCity", fallback.weatherHasCity),
+                weatherUseFahrenheit = obj.optBoolean("weatherUseFahrenheit", fallback.weatherUseFahrenheit)
             )
             CodecResult(value = parsed)
         } catch (e: Exception) {

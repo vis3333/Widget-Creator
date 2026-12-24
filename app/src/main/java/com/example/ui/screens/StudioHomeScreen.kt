@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -48,8 +51,10 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +99,7 @@ fun StudioHomeScreen(
     onDeleteWidget: (SavedWidget) -> Unit,
     onExportPng: (SavedWidget) -> Unit,
     onExportJson: (SavedWidget) -> Unit,
+    onImportJson: (String) -> String?,
     onIncrementCounter: (SavedWidget) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -101,12 +107,18 @@ fun StudioHomeScreen(
         if (selectedCategory == "All") widgets
         else widgets.filter { it.category.equals(selectedCategory, ignoreCase = true) }
     }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var importText by remember { mutableStateOf("") }
+    var importError by remember { mutableStateOf<String?>(null) }
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val twoColumn = maxWidth >= 600.dp
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -138,15 +150,27 @@ fun StudioHomeScreen(
                         )
                     }
                 }
-                IconButton(
-                    onClick = onToggleTheme,
-                    modifier = Modifier.testTag("theme_toggle_button")
-                ) {
-                    Icon(
-                        imageVector = if (darkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                        contentDescription = stringResource(R.string.cd_theme_toggle),
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { showImportDialog = true; importError = null },
+                        modifier = Modifier.testTag("studio_import_json_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.FileOpen,
+                            contentDescription = "Import widget JSON",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                    IconButton(
+                        onClick = onToggleTheme,
+                        modifier = Modifier.testTag("theme_toggle_button")
+                    ) {
+                        Icon(
+                            imageVector = if (darkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                            contentDescription = stringResource(R.string.cd_theme_toggle),
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
                 }
             }
         }
@@ -188,6 +212,32 @@ fun StudioHomeScreen(
                     onCreateClick = onOpenCreateAi
                 )
             }
+        } else if (twoColumn) {
+            val rows = filtered.chunked(2)
+            items(rows.size) { rowIdx ->
+                val pair = rows[rowIdx]
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    pair.forEach { widget ->
+                        SavedWidgetCard(
+                            widget = widget,
+                            telemetry = telemetry,
+                            onEdit = { mode -> onOpenWidget(widget, mode) },
+                            onPin = { onPinWidget(widget) },
+                            onFavorite = { onFavoriteWidget(widget) },
+                            onDuplicate = { onDuplicateWidget(widget) },
+                            onDelete = { onDeleteWidget(widget) },
+                            onExportPng = { onExportPng(widget) },
+                            onExportJson = { onExportJson(widget) },
+                            onCounterIncrement = { onIncrementCounter(widget) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
         } else {
             items(filtered, key = { it.id }) { widget ->
                 SavedWidgetCard(
@@ -200,10 +250,54 @@ fun StudioHomeScreen(
                     onDelete = { onDeleteWidget(widget) },
                     onExportPng = { onExportPng(widget) },
                     onExportJson = { onExportJson(widget) },
-                    onCounterIncrement = { onIncrementCounter(widget) }
+                    onCounterIncrement = { onIncrementCounter(widget) },
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
+        }
+    }
+
+    if (showImportDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportDialog = false },
+            title = { Text("Import Widget JSON") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = importText,
+                        onValueChange = { importText = it; importError = null },
+                        label = { Text("Paste WidgetForge JSON") },
+                        minLines = 5,
+                        maxLines = 9,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("studio_import_json_input")
+                    )
+                    if (importError != null) {
+                        Text(
+                            text = importError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val err = onImportJson(importText)
+                    if (err == null) {
+                        showImportDialog = false
+                        importText = ""
+                    } else {
+                        importError = err
+                    }
+                }) { Text("Load Widget") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 }
 
@@ -309,13 +403,13 @@ private fun SavedWidgetCard(
     onDelete: () -> Unit,
     onExportPng: () -> Unit,
     onExportJson: () -> Unit,
-    onCounterIncrement: () -> Unit
+    onCounterIncrement: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = modifier
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(24.dp))
             .testTag("saved_widget_card_${widget.id}"),
         shape = RoundedCornerShape(24.dp),

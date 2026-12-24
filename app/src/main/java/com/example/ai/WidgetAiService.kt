@@ -9,6 +9,7 @@ import com.example.model.WidgetSize
 import com.example.model.WidgetSpec
 import com.example.model.WidgetSpecCodec
 import com.example.model.WidgetSurface
+import com.example.model.WidgetTapAction
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -86,9 +87,13 @@ class WidgetAiService {
             "showSecondaryBar" to Schema.boolean(description = "Whether to show the bottom telemetry/progress bar"),
             "showGlow" to Schema.boolean(description = "Whether to render subtle ambient accent glow"),
             "enableMotionTilt" to Schema.boolean(description = "Whether tilt parallax motion is enabled"),
-            "category" to Schema.enumeration(listOf("Clocks", "Device", "Focus", "Lists", "Aesthetic")),
+            "category" to Schema.enumeration(listOf("Clocks", "Device", "Focus", "Lists", "Aesthetic", "Music", "Calendar", "Weather")),
             "use24Hour" to Schema.boolean(description = "Use 24-hour time formatting"),
-            "showSeconds" to Schema.boolean(description = "Display live seconds on clocks")
+            "showSeconds" to Schema.boolean(description = "Display live seconds on clocks"),
+            "artColors" to Schema.boolean(description = "Derive accent and background colors from album art for now_playing layouts"),
+            "tapAction" to Schema.enumeration(WidgetTapAction.entries.map { it.id }, description = "Action when widget is tapped"),
+            "tapTargetPackage" to Schema.string(description = "Optional package name when tapAction is launch_app"),
+            "weatherUseFahrenheit" to Schema.boolean(description = "Use Fahrenheit instead of Celsius for weather widgets")
         )
     )
 

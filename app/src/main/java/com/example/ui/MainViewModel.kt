@@ -15,6 +15,9 @@ import com.example.model.WidgetSpecCodec
 import com.example.model.WidgetTemplate
 import com.example.telemetry.DeviceTelemetry
 import com.example.telemetry.DeviceTelemetryProvider
+import com.example.weather.CitySearchResult
+import com.example.weather.WeatherCacheStore
+import com.example.weather.WeatherRefreshWorker
 import com.example.widget.WidgetExportHelper
 import com.example.widget.WidgetUpdater
 import kotlinx.coroutines.CancellationException
@@ -82,7 +85,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
+    private val _favoriteTemplateIds = MutableStateFlow(repo.getFavoriteTemplateIds())
+    val favoriteTemplateIds: StateFlow<Set<String>> = _favoriteTemplateIds.asStateFlow()
+
+    private val _recentTemplateIds = MutableStateFlow(repo.getRecentTemplateIds())
+    val recentTemplateIds: StateFlow<List<String>> = _recentTemplateIds.asStateFlow()
+
     init {
+        WeatherRefreshWorker.schedulePeriodic(application)
         viewModelScope.launch {
             repo.ensureSeeded()
         }
@@ -90,6 +100,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             while (true) {
                 _telemetry.value = DeviceTelemetryProvider.snapshot(getApplication())
                 delay(2000L)
+            }
+        }
+    }
+
+    fun selectWeatherCity(city: CitySearchResult) {
+        val current = _editor.value.spec
+        val updated = current.copy(
+            weatherCity = city.name,
+            weatherLat = city.latitude,
+            weatherLon = city.longitude,
+            weatherHasCity = true
+        )
+        updateSpec(updated)
+        WeatherRefreshWorker.schedulePeriodic(getApplication())
+        viewModelScope.launch {
+            val fetched = WeatherCacheStore.getOrRefresh(
+                context = getApplication(),
+                cityName = city.name,
+                latitude = city.latitude,
+                longitude = city.longitude,
+                force = true
+            )
+            _telemetry.value = DeviceTelemetryProvider.snapshot(getApplication())
+            WidgetUpdater.refreshAll(getApplication())
+            _toastMessage.value = if (fetched != null) {
+                "Weather updated for ${city.name}"
+            } else {
+                "City saved — weather unavailable right now"
+            }
+        }
+    }
+
+    fun refreshWeatherForCurrentSpec() {
+        val spec = _editor.value.spec
+        if (!spec.weatherHasCity) return
+        viewModelScope.launch {
+            val existing = WeatherCacheStore.get(getApplication(), spec.weatherLat, spec.weatherLon)
+            val fetched = WeatherCacheStore.getOrRefresh(
+                context = getApplication(),
+                cityName = spec.weatherCity,
+                latitude = spec.weatherLat,
+                longitude = spec.weatherLon,
+                force = false
+            )
+            _telemetry.value = DeviceTelemetryProvider.snapshot(getApplication())
+            WidgetUpdater.refreshAll(getApplication())
+            _toastMessage.value = when {
+                fetched == null -> "No weather data — check connection"
+                existing != null && !WeatherCacheStore.isStale(existing) -> "Cached (${fetched.updatedText}; refreshes max every 30 min)"
+                else -> "Weather updated (${fetched.updatedText})"
             }
         }
     }
@@ -138,6 +198,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openTemplate(template: WidgetTemplate, startMode: EditorMode = EditorMode.VISUAL) {
+        _recentTemplateIds.value = repo.recordRecentTemplate(template.id)
         _editor.value = EditorState(
             isOpen = true,
             widgetId = 0L,
@@ -155,6 +216,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isDirty = true,
             aiState = AiGenerationState.Idle
         )
+    }
+
+    fun toggleFavoriteTemplate(templateId: String) {
+        _favoriteTemplateIds.value = repo.toggleFavoriteTemplate(templateId)
+    }
+
+    fun refreshTelemetryNow() {
+        _telemetry.value = DeviceTelemetryProvider.snapshot(getApplication())
+        WidgetUpdater.refreshAll(getApplication())
+    }
+
+    fun importJsonWidget(rawJson: String): String? {
+        val decoded = WidgetSpecCodec.decode(rawJson)
+        if (!decoded.isSuccess || decoded.value == null) {
+            return decoded.error ?: "Invalid WidgetForge JSON."
+        }
+        val spec = decoded.value
+        _editor.value = EditorState(
+            isOpen = true,
+            widgetId = 0L,
+            name = spec.title,
+            spec = spec,
+            codeText = WidgetSpecCodec.encode(spec),
+            chatHistory = listOf(
+                ChatMessage(
+                    id = "imp_${System.currentTimeMillis()}",
+                    isUser = false,
+                    text = "Imported “${spec.title}” from JSON. Save to add it to your Studio vault."
+                )
+            ),
+            mode = EditorMode.VISUAL,
+            isDirty = true
+        )
+        _toastMessage.value = "Widget imported!"
+        return null
     }
 
     fun closeEditor() {
