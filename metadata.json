@@ -1,0 +1,6 @@
+{
+  "name": "WidgetForge",
+  "description": "AI-powered home screen widget creator with Describe, Visual, and Code modes — every studio feature unlocked for free.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
